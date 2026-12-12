@@ -1,0 +1,31 @@
+name: cloud-build-validation
+on:
+  workflow_dispatch:
+    inputs:
+      test_marker:
+        description: Non-secret marker used to verify workflow input delivery.
+        required: true
+        type: string
+        default: cli-doc-check
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2.8.2
+      - name: Build Rust fixture
+        run: cargo build --locked --release
+      - name: Package validation artifact
+        run: |
+          mkdir -p dist
+          tar -C target/release -czf dist/cloud-build-validation.tar.gz cloud-build-validation
+          printf '%s\n' '${{ inputs.test_marker }}' > dist/marker.txt
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: cloud-build-validation-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
