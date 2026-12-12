@@ -1,0 +1,173 @@
+name: Language validation
+run-name: language=${{ inputs.language }} marker=${{ inputs.marker }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      language:
+        description: Build exactly one language
+        required: true
+        type: choice
+        options: [java, go, typescript]
+      marker:
+        description: Non-secret correlation marker
+        required: true
+        type: string
+        default: language-validation
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: contains(fromJSON('["java","go","typescript"]'), inputs.language)
+    strategy:
+      fail-fast: false
+      matrix:
+        language: ['${{ inputs.language }}']
+    name: build-${{ matrix.language }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    env:
+      LANGUAGE: ${{ matrix.language }}
+      MARKER: ${{ inputs.marker }}
+      JAVA_VERSION: '21'
+      GO_VERSION: '1.27.3'
+      NODE_VERSION: '24.22.2'
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Set up Java
+        if: matrix.language == 'java'
+        uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # No Maven/Gradle dependencies in this JAR sample; cache compiled classes,
+      # not a fabricated dependency directory. The JAR is rebuilt on every run.
+      - name: Restore Java classes
+        if: matrix.language == 'java'
+        id: java-cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: examples/languages/java/build/classes
+          key: language-java-classes-v1-${{ runner.os }}-${{ runner.arch }}-jdk${{ env.JAVA_VERSION }}-${{ hashFiles('examples/languages/java/**/*.java') }}
+
+      - name: Set up Go and module cache
+        if: matrix.language == 'go'
+        uses: actions/setup-go@v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: examples/languages/go/go.sum
+
+      - name: Set up Node and npm cache
+        if: matrix.language == 'typescript'
+        uses: actions/setup-node@v7.2.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: examples/languages/typescript/package-lock.json
+
+      - name: Prepare metadata
+        run: |
+          mkdir -p package artifacts
+          printf '%s\n' "$MARKER" > package/marker.txt
+          printf 'language=%s\nrun_id=%s\nrun_attempt=%s\ncommit=%s\n' \
+            "$LANGUAGE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" > package/build-metadata.txt
+
+      - name: Build, run and package Java JAR
+        if: matrix.language == 'java'
+        env:
+          JAVA_CACHE_HIT: ${{ steps.java-cache.outputs.cache-hit }}
+        run: |
+          set -euxo pipefail
+          {
+            java -version 2>&1
+            javac -version
+            jar --version
+          } | tee package/toolchain.txt
+          cd examples/languages/java
+          if [[ "$JAVA_CACHE_HIT" != true ]]; then
+            mkdir -p build/classes
+            javac --release 21 -d build/classes src/example/Main.java
+          fi
+          jar --create --file build/app.jar --main-class example.Main -C build/classes .
+          jar --list --file build/app.jar
+          java -jar build/app.jar | tee "$GITHUB_WORKSPACE/package/runtime-output.txt"
+          grep -Fx 'cloud-build java jar validation' "$GITHUB_WORKSPACE/package/runtime-output.txt"
+          cp build/app.jar "$GITHUB_WORKSPACE/package/app.jar"
+          printf 'java-classes-cache-hit=%s\n' "$JAVA_CACHE_HIT" >> "$GITHUB_WORKSPACE/package/build-metadata.txt"
+
+      - name: Build and run static Go binary
+        if: matrix.language == 'go'
+        run: |
+          set -euxo pipefail
+          go version | tee package/toolchain.txt
+          cd examples/languages/go
+          go mod download
+          go mod verify
+          mkdir -p build
+          CGO_ENABLED=0 go build -trimpath -ldflags='-s -w' -o build/app .
+          ./build/app | tee "$GITHUB_WORKSPACE/package/runtime-output.txt"
+          grep -Fx 'cloud-build go static validation' "$GITHUB_WORKSPACE/package/runtime-output.txt"
+          file build/app | tee "$GITHUB_WORKSPACE/package/binary-inspection.txt"
+          grep -F 'statically linked' "$GITHUB_WORKSPACE/package/binary-inspection.txt"
+          if readelf -l build/app | grep -q INTERP; then
+            echo 'Unexpected dynamic interpreter' >&2
+            exit 1
+          fi
+          go version -m build/app | tee -a "$GITHUB_WORKSPACE/package/binary-inspection.txt"
+          cp build/app "$GITHUB_WORKSPACE/package/app"
+
+      - name: Install locked npm dependencies, compile and run TypeScript
+        if: matrix.language == 'typescript'
+        run: |
+          set -euxo pipefail
+          { node --version; npm --version; } | tee package/toolchain.txt
+          cd examples/languages/typescript
+          npm ci --include=dev --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org 2>&1 | tee "$GITHUB_WORKSPACE/package/npm-ci.log"
+          test -f node_modules/typescript/bin/tsc
+          npx --no-install tsc --version | tee -a "$GITHUB_WORKSPACE/package/toolchain.txt"
+          npm run build
+          node dist/main.js | tee "$GITHUB_WORKSPACE/package/runtime-output.txt"
+          grep -Fx 'cloud-build typescript locked validation' "$GITHUB_WORKSPACE/package/runtime-output.txt"
+          grep -Fx 'sum=10' "$GITHUB_WORKSPACE/package/runtime-output.txt"
+          cp -r dist "$GITHUB_WORKSPACE/package/dist"
+          cp package.json package-lock.json "$GITHUB_WORKSPACE/package/"
+
+      - name: Package and checksum
+        run: |
+          set -euxo pipefail
+          (cd package && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+          (cd package && sha256sum --check SHA256SUMS)
+          tar -C package -czf "artifacts/$LANGUAGE.tar.gz" .
+          (cd artifacts && sha256sum "$LANGUAGE.tar.gz" | tee "$LANGUAGE.tar.gz.sha256")
+          cp package/marker.txt artifacts/marker.txt
+          {
+            printf '## %s artifact\n\n' "$LANGUAGE"
+            printf 'Run: %s, attempt: %s\n\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf '```text\n'
+            cat "artifacts/$LANGUAGE.tar.gz.sha256"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7.0.2
+        id: upload
+        with:
+          name: language-${{ matrix.language }}-${{ github.run_attempt }}
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Record artifact resources
+        env:
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.upload.outputs.artifact-digest }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          printf 'artifact-id=%s\nartifact-digest=%s\nartifact-url=%s\n' "$ARTIFACT_ID" "$ARTIFACT_DIGEST" "$ARTIFACT_URL"
