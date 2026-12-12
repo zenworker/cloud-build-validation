@@ -1,0 +1,13 @@
+{
+  "name": "cloud-build-typescript-validation",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc --project tsconfig.json",
+    "start": "node dist/main.js"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}
