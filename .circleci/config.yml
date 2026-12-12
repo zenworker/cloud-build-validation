@@ -1,0 +1,30 @@
+version: 2.1
+
+jobs:
+  rust-build:
+    docker:
+      - image: cimg/rust:1.85.1
+    resource_class: small
+    steps:
+      - checkout
+      - run:
+          name: Build and verify dedicated Rust fixture
+          command: |
+            set -eu
+            rustc --version
+            cargo build --release --locked --offline
+            mkdir -p /tmp/circleci-validation
+            cp target/release/cloud-build-validation /tmp/circleci-validation/
+            cd /tmp/circleci-validation
+            ./cloud-build-validation | tee stdout.txt
+            test "$(cat stdout.txt)" = "cloud-build artifact validation"
+            sha256sum cloud-build-validation > SHA256SUMS
+            printf '%s\n' "$CIRCLE_SHA1" > revision.txt
+      - store_artifacts:
+          path: /tmp/circleci-validation
+          destination: rust-validation
+
+workflows:
+  rust-artifact-validation:
+    jobs:
+      - rust-build
