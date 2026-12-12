@@ -1,0 +1,30 @@
+name: Control flow validation
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [failure, wait]
+        required: true
+        default: failure
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PROBE_MODE: ${{ inputs.mode }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+    steps:
+      - name: Controlled failure or wait
+        run: |
+          printf 'mode=%s attempt=%s\n' "$PROBE_MODE" "$RUN_ATTEMPT"
+          if [ "$PROBE_MODE" = wait ]; then
+            sleep 180
+          elif [ "$RUN_ATTEMPT" = 1 ]; then
+            printf 'intentional validation failure\n' >&2
+            exit 42
+          else
+            printf 'rerun validation passed\n'
+          fi
