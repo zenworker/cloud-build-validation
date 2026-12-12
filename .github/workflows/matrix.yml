@@ -27,7 +27,18 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+            .validation-cache
+          key: probe-v2-cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - name: Verify cache restoration
+        run: |
+          if test -f .validation-cache/probe.txt; then
+            test "$(cat .validation-cache/probe.txt)" = cache-probe-v1
+            printf 'cache probe restored\n'
+          else
+            printf 'cache probe cold start\n'
+          fi
+          mkdir -p .validation-cache
+          printf 'cache-probe-v1\n' > .validation-cache/probe.txt
       - name: Build and verify fixture
         run: |
           rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
