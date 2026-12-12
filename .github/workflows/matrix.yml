@@ -1,0 +1,48 @@
+name: Rust validation matrix
+on:
+  workflow_dispatch:
+    inputs:
+      test_marker:
+        description: Non-secret validation marker.
+        default: matrix-doc-check
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      RUST_TOOLCHAIN: '1.85.0'
+      TEST_MARKER: ${{ inputs.test_marker }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/cache@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build and verify fixture
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          cargo +"$RUST_TOOLCHAIN" build --locked --release
+          test "$(./target/release/cloud-build-validation)" = 'cloud-build artifact validation'
+          rustc +"$RUST_TOOLCHAIN" -vV
+      - name: Package fixture
+        run: |
+          mkdir -p dist
+          tar -C target/release -czf dist/cloud-build-validation.tar.gz cloud-build-validation
+          printf '%s\n' "$TEST_MARKER" > dist/marker.txt
+          shasum -a 256 dist/cloud-build-validation.tar.gz
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: rust-${{ runner.os }}-${{ runner.arch }}-${{ github.run_attempt }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 3
